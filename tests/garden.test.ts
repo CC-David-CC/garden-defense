@@ -87,3 +87,31 @@ describe("GardenDefenseSession rules", () => {
     expect(session.towers).toHaveLength(1);
   });
 });
+
+describe("Browser frame timing in saved gardens", () => {
+  it("can reopen a wave after a partial tower cooldown", () => {
+    const session = new GardenDefenseSession("partial", 0);
+    session.buildTower(0, "rapid");
+    session.startWave();
+    session.towers[0].cooldownMs = 50;
+    session.advance(1000 / 60);
+    const restored = sessionFromSave(decodeSave(encodeSave(session)));
+    expect(restored.towers[0].cooldownMs).toBe(session.towers[0].cooldownMs);
+    for (const invalid of [-1, 901, NaN, Infinity]) {
+      session.towers[0].cooldownMs = invalid;
+      expect(() => decodeSave(encodeSave(session))).toThrow();
+    }
+  });
+
+  it("can reopen at every frame through the final spawn and planning", () => {
+    const session = new GardenDefenseSession("late", 0);
+    session.startWave();
+    for (let i = 0; i < 300 && session.waveActive; i++) {
+      session.advance(177.125);
+      const restored = sessionFromSave(decodeSave(encodeSave(session)));
+      expect(restored.health).toBe(session.health);
+    }
+    expect(session.waveActive).toBe(false);
+    expect(session.spawnMs).toBe(0);
+  });
+});

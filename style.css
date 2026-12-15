@@ -7,17 +7,18 @@
   --gd-touch-target: 44px;
 }
 
-.garden-defense {
+.garden-app {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  min-height: 0;
   padding: 8px;
   overflow: auto;
   background: var(--gd-bg);
   color: var(--gd-text);
   box-sizing: border-box;
   width: 100%;
-  height: 100%;
+  flex: 1 1 0;
 }
 
 .garden-toolbar,
@@ -36,30 +37,34 @@
   min-height: 40px;
 }
 
+/* Reserve both control rows first. A taller board or expanded Help must not
+   push Build and Next site outside the game window. */
 .garden-layout {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
   gap: 8px;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  flex: 1 1 auto;
 }
 
 .garden-stage-wrap {
-  flex: 1 1 420px;
-  min-height: 240px;
   position: relative;
+  container-type: size;
+  min-width: 0;
+  min-height: 0;
   background: var(--gd-stage);
   border-radius: 8px;
   overflow: hidden;
-  display: flex;
-  justify-content: center;
-  align-items: center;
 }
 
+/* Phaser sets inline dimensions and margins. Fit the entire 600:360 board
+   to whichever dimension is limiting, including during a live resize. */
 .garden-stage-wrap canvas {
-  width: 100% !important;
+  position: absolute;
+  inset: 0;
+  margin: auto !important;
+  width: min(100%, calc(100cqh * 5 / 3)) !important;
   height: auto !important;
-  max-height: 100%;
   display: block;
   touch-action: none;
 }
@@ -68,16 +73,18 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  min-width: 200px;
-  max-width: 280px;
-  flex: 0 1 260px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
 }
+.garden-side > * { flex: none; }
 
 .garden-advisor,
 .garden-summary {
   padding: 8px;
   border-radius: 8px;
   background: var(--gd-panel);
+  color: var(--gd-text);
   border: 1px solid var(--gd-border);
 }
 
@@ -118,11 +125,13 @@
 }
 
 .garden-view {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(180px, 1fr) auto;
   gap: 8px;
+  min-height: min-content;
   width: 100%;
-  height: 100%;
 }
 
 .garden-site-label {
@@ -130,61 +139,29 @@
   font-weight: 600;
 }
 
-/* Tier 1: Simplified Phone Display (< 768px) */
-@media (max-width: 768px) {
-  .garden-defense {
-    padding: 6px;
-    gap: 6px;
+/* Use the WebOS window width, including half-screen arrangements. */
+@container (max-width: 730px) {
+  .garden-view {
+    grid-template-rows: auto minmax(240px, 1fr) auto;
   }
   .garden-layout {
-    flex-direction: column;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(144px, 3fr) minmax(88px, 2fr);
   }
-  .garden-side {
-    max-width: none;
-    min-width: 100%;
-    width: 100%;
-  }
+  .garden-summary { order: -2; }
+  .garden-status { order: -1; }
   .garden-toolbar button,
-  .garden-controls button,
   .garden-toolbar select,
-  .garden-save-fields button {
-    min-height: var(--gd-touch-target);
-  }
-  .garden-stage-wrap {
-    min-height: 220px;
-    width: 100%;
-  }
+  .garden-save-fields button { min-height: var(--gd-touch-target); }
 }
 
-/* Tier 2: Full 1080p Desktop Display (1024px to 2559px) */
-@media (min-width: 1024px) and (max-width: 2559px) {
-  .garden-side {
-    min-width: 260px;
-    max-width: 320px;
-  }
-  .garden-stage-wrap {
-    min-height: 480px;
-  }
-}
-
-/* Tier 3: Complete 4K UHD Display (>= 2560px) */
-@media (min-width: 2560px) {
-  :root {
-    --gd-touch-target: 56px;
-  }
-  .garden-defense {
-    padding: 16px;
+@container (min-width: 2200px) {
+  .garden-view {
     gap: 16px;
     font-size: 18px;
   }
-  .garden-side {
-    min-width: 420px;
-    max-width: 500px;
-    gap: 12px;
-  }
-  .garden-stage-wrap {
-    min-height: 800px;
-  }
+  .garden-layout { grid-template-columns: minmax(0, 1fr) 420px; }
+  .garden-side { gap: 12px; }
   .garden-toolbar button,
   .garden-controls button,
   .garden-toolbar select,
@@ -204,3 +181,10 @@
     font-size: 16px;
   }
 }
+
+.garden-advisor span{display:block;margin-top:4px}
+
+.garden-app button, .garden-app select { background: #fff; color: #17301d; border: 1px solid #64748b; }
+.garden-app button:hover:enabled { background: #fef3c7; }
+.garden-app button:disabled { color: #475569; background: #e2e8f0; opacity: 1; }
+.garden-app :is(button, select):focus-visible { outline: 3px solid #0057b8; outline-offset: -3px; }

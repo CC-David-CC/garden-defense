@@ -170,7 +170,7 @@ export class GardenDefenseSession {
   advance(deltaMs: number): void {
     if (!this.waveActive || this.lost || this.won) return;
     const step = Math.min(Math.max(0, deltaMs), 250) * this.speed;
-    this.spawnMs += step;
+    if (this.pending.length) this.spawnMs += step;
     while (this.pending.length > 0 && this.spawnMs >= 1100) {
       this.spawnMs -= 1100;
       const kind = this.pending.shift() as EnemyKind;
@@ -180,6 +180,8 @@ export class GardenDefenseSession {
         slowMs: 0, waypointIndex: 0, x: origin.x, y: origin.y,
       });
     }
+
+    if (!this.pending.length) this.spawnMs = 0;
 
     const path = pathForMap(this.mapId);
     for (const enemy of this.enemies) {
@@ -343,7 +345,8 @@ export function validateSnapshot(payload: GardenSnapshot): void {
   const towerSites = new Set<number>();
   for (const tower of payload.towers) {
     if (!integer(tower.site, 0, SITE_COUNT - 1) || towerSites.has(tower.site) ||
-        !(tower.role in TOWERS) || !integer(tower.level, 1, 3) || !integer(tower.cooldownMs, 0, 900)) {
+        !(tower.role in TOWERS) || !integer(tower.level, 1, 3) || !finite(tower.cooldownMs) ||
+        tower.cooldownMs < 0 || tower.cooldownMs > 900) {
       throw new SaveError("invalid tower");
     }
     towerSites.add(tower.site);
@@ -380,6 +383,9 @@ export function decodeSave(text: string, maxBytes = 8 * 1024 * 1024): { payload:
     throw new SaveError("wrong envelope");
   }
   const payload = envelope.payload as GardenSnapshot;
+  // Early builds kept counting after the last spawn. No timer is active then.
+  if (Array.isArray(payload.pending) && !payload.pending.length &&
+      finite(payload.spawnMs) && payload.spawnMs >= 1100) payload.spawnMs = 0;
   validateSnapshot(payload);
   return { payload };
 }

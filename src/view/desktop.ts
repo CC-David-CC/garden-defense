@@ -1,3 +1,4 @@
+import {bindGameWorkspace, type GameLaunch} from './game-workspace.js';
 import * as Phaser from 'phaser';
 import {SynthAudio} from '../audio/synth.ts';
 import {
@@ -16,11 +17,13 @@ import {
 
 interface FileRecord{data:Uint8Array;version:string;status?:string}
 interface FileContext{
+ storage?:string;
  owner:string;
  valid():boolean;
  path(value:string):string;
  name(value:string):string;
  files:{
+  temporary?:boolean;
   read(path:string):Promise<FileRecord>;
   write(path:string,data:Uint8Array,version:string|null):Promise<{version:string;status?:string}>;
   stat?(path:string):Promise<{version:string;status?:string;bytes:number}>;
@@ -30,11 +33,12 @@ interface FileContext{
 }
 
 export interface Host{
+ session?():unknown;
  signal:AbortSignal;
  w?:{
   title?:string;
   ownerSub?:string;
-  launchContext?:{version:1;storage:'mirror';path:string;owner:string};
+  launchContext?:GameLaunch;
   gardenDefense?:{dirty:boolean};
  };
  ui:{
@@ -44,7 +48,9 @@ export interface Host{
   confirm(message:string,options?:{title?:string;confirmLabel?:string;cancelLabel?:string;danger?:boolean;signal?:AbortSignal}):Promise<boolean>;
  };
  storage:{
-  signedInSubject():string;
+  signedInSubject():string|null;
+  workspaceOwner?():string|null;
+  workspaceMirrorContext?():Promise<FileContext>;
   mirrorFileContext():Promise<FileContext>;
   pickFile(options:{extensions:string[];signal?:AbortSignal}):Promise<string|null>;
   pickFolder(options:{signal?:AbortSignal}):Promise<string|null>;
@@ -53,11 +59,13 @@ export interface Host{
 
 export interface ViewHandle{element:HTMLElement;dispose():void}
 
-const VIEW_WIDTH=600,VIEW_HEIGHT=360,CELL=60;
+const VIEW_WIDTH=600,VIEW_HEIGHT=360,CELL=60,BOARD_TOP=CELL/2;
 
 export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle>{
  const {make,textButton,appInput}=host.ui;
- const owner=host.w?.launchContext?.owner||host.storage.signedInSubject();
+ const gameFiles=bindGameWorkspace(host,signal);
+ if(!gameFiles.valid())throw Error('The workspace changed. Reopen this game.');
+ const owner=gameFiles.owner;
  const windowState=host.w?.gardenDefense??{dirty:false};
  if(host.w){host.w.gardenDefense=windowState;host.w.ownerSub=owner}
  let session=new GardenDefenseSession(`garden-${crypto.randomUUID()}`,0);
@@ -72,15 +80,15 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
  const siteLabel=make('div','garden-site-label'),advisor=make('div','garden-advisor'),controls=make('div','garden-controls');
  const warning=make('div','garden-warning'),status=make('div','garden-status app-status');
  warning.hidden=true;warning.setAttribute('role','status');status.setAttribute('role','status');
- advisor.innerHTML='<strong>Garden advisor</strong><span>Final Rive artwork is pending; the defense rules are live.</span>';
+ advisor.innerHTML='<strong>Garden advisor</strong><span>Choose a site, build a tower, then select Start wave. Upgrade towers between waves.</span>';
 
  const map=document.createElement('select');map.setAttribute('aria-label','Garden map');
  map.append(new Option('Coral path','0'),new Option('Meadow path','1'),new Option('Moon gate','2'));
  const pause=textButton('Resume',()=>togglePause());
  const waveButton=textButton('Start wave',()=>startWave());
  const speedButton=textButton('Speed 1×',()=>setSpeed());
- const openButton=textButton('Open from My files',()=>void open());
- const saveButton=textButton('Save to My files',()=>void save());
+ const openButton=textButton(gameFiles.openLabel,()=>void open());
+ const saveButton=textButton(gameFiles.saveLabel,()=>void save());
  toolbar.append(map,pause,waveButton,speedButton,openButton,saveButton);
 
  const build=(role:TowerRole)=>textButton(`Build ${role}`,()=>{
@@ -90,7 +98,7 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
    if(!sound.checked)audio.setMuted(true);else{audio.unlock();audio.tone(520,70,'triangle')}
    session.openBuildMenu(selectedSite);
    say(`${role} tower built at site ${selectedSite+1}.`);
-  }else say('That site is occupied or the tower costs more than the available coins.');
+  }else say(session.towers.some(t=>t.site===selectedSite)?'Site occupied. Select another site or upgrade this tower.':'You need '+(TOWERS[role].cost-session.coins)+' more coins for this tower.');
   refresh();
  });
  const upgrade=textButton('Upgrade tower',()=>{
@@ -126,11 +134,13 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
  const path=appInput('Garden save path',host.w?.launchContext?.path||'/Garden Defense.game.json');
  const folder=textButton('Choose folder',()=>void chooseFolder());
  saveFields.append(path,folder);saveDetails.append(make('summary','','Save location'),saveFields);
+ if(gameFiles.temporary)saveDetails.append(make('p','',gameFiles.guestHint));
+ advisor.append(siteLabel);
  side.append(advisor,summary,help,settings,saveDetails,warning,status);
  layout.append(stageWrap,side);
  element.append(toolbar,layout,controls);
 
- const valid=()=>!disposed&&!signal.aborted&&element.isConnected&&owner===host.storage.signedInSubject();
+ const valid=()=>!disposed&&!signal.aborted&&element.isConnected&&gameFiles.valid();
  const say=(message:string)=>{if(valid())status.textContent=message};
  const setDirty=(value:boolean)=>{dirty=value;windowState.dirty=value};
  const mark=()=>{setDirty(true);revision++};
@@ -169,7 +179,7 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
    if(!valid())return;
    if(session!==prior||revision!==atRevision||encodeSave(session)!==before){map.value=String(session.mapId);say('The garden changed while confirming. Try again.');return}
    clearWatch();savedPath=null;savedVersion=null;session=new GardenDefenseSession(`garden-${crypto.randomUUID()}`,mapId);
-   paused=true;selectedSite=0;lastWave=0;setDirty(false);revision++;path.value='/Garden Defense.game.json';if(host.w)delete host.w.launchContext;
+   paused=true;selectedSite=0;lastWave=0;setDirty(false);revision++;path.value='/Garden Defense.game.json';if(host.w){delete host.w.launchContext;host.w.title='Garden Defense'}
    say(`Garden map ${mapId+1} ready. Press Resume and start a wave.`);refresh();
   }catch(error){map.value=String(session.mapId);say('Could not switch garden: '+(error instanceof Error?error.message:'unknown error'))}
   finally{busy=false;map.disabled=false}
@@ -181,7 +191,11 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
   speedButton.textContent=`Speed ${session.speed}×`;speedButton.setAttribute('aria-label',speedButton.textContent);
   waveButton.textContent=session.waveActive?'Wave active':session.wave>=WAVE_COUNT?'Campaign complete':'Start wave';
   waveButton.setAttribute('aria-label',waveButton.textContent);
-  siteLabel.textContent=`Selected site ${selectedSite+1}`;
+  const selected=session.towers.find(tower=>tower.site===selectedSite);
+  const hint=selected
+   ? selected.role+' · level '+selected.level+(selected.level<3?' · upgrade '+25*selected.level+' coins':' · fully upgraded')
+   : 'Rapid '+TOWERS.rapid.cost+' · Splash '+TOWERS.splash.cost+' · Slow '+TOWERS.slow.cost+' coins';
+  siteLabel.textContent='Site '+(selectedSite+1)+' · '+hint;
   summary.textContent=`Map ${session.mapId+1} · Wave ${session.wave}/${WAVE_COUNT} · ${session.waveActive?'active':'paused for planning'} · ${session.coins} coins · ${session.health}/20 health · ${session.towers.length}/8 towers`;
   if(session.lost)say('The garden was overrun. Choose another map to retry.');
   else if(session.won)say('All ten waves cleared. The garden is safe.');
@@ -190,14 +204,15 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
   if(!graphics)return;
   const canvas=graphics;
   canvas.clear();
-  canvas.fillStyle(contrast.value==='high'?0x152a1b:0x24402a,1);canvas.fillRect(0,0,VIEW_WIDTH,VIEW_HEIGHT);
+  canvas.fillStyle(contrast.value==='high'?0x152a1b:0x24402a,1);canvas.fillRect(0,BOARD_TOP,VIEW_WIDTH,VIEW_HEIGHT);
   const pathPoints=pathForMap(session.mapId);
   canvas.lineStyle(18,0x5c4932,1);canvas.beginPath();pathPoints.forEach((point,index)=>index?canvas.lineTo(point.x*CELL,point.y*CELL):canvas.moveTo(point.x*CELL,point.y*CELL));canvas.strokePath();
   canvas.lineStyle(11,0xa88454,1);canvas.beginPath();pathPoints.forEach((point,index)=>index?canvas.lineTo(point.x*CELL,point.y*CELL):canvas.moveTo(point.x*CELL,point.y*CELL));canvas.strokePath();
   const sites=sitesForMap(session.mapId);
+  const selectedTower=session.towers.find(tower=>tower.site===selectedSite);
   sites.forEach((site,index)=>{
    canvas.fillStyle(index===selectedSite?0xe8d54c:0x6d5638,1);canvas.fillRect(site.x*CELL-12,site.y*CELL-12,24,24);
-   if(index===selectedSite){canvas.lineStyle(2,0xe9f6df,.75);canvas.strokeCircle(site.x*CELL,site.y*CELL,TOWERS.rapid.range*CELL)}
+   if(index===selectedSite){canvas.lineStyle(2,0xe9f6df,.75);canvas.strokeCircle(site.x*CELL,site.y*CELL,(selectedTower?TOWERS[selectedTower.role].range*selectedTower.level:TOWERS.rapid.range)*CELL)}
   });
   for(const tower of session.towers){
    const site=sites[tower.site],color=tower.role==='rapid'?0x49c8e8:tower.role==='splash'?0xe85c5c:0x5cbf62;
@@ -232,7 +247,7 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
   if(!element.isConnected&&attempt<60){setTimeout(()=>createGameWhenConnected(attempt+1),16);return}
   if(!valid())return;
   try{
-   game=new Phaser.Game({type:Phaser.CANVAS,audio:{noAudio:true},parent:stageWrap,width:VIEW_WIDTH,height:VIEW_HEIGHT,backgroundColor:'#24402a',scale:{mode:Phaser.Scale.FIT,autoCenter:Phaser.Scale.CENTER_BOTH},scene:{create(){graphics=this.add.graphics();this.scale.getParentBounds();this.scale.refresh()},update}});
+   game=new Phaser.Game({type:Phaser.CANVAS,audio:{noAudio:true},parent:stageWrap,width:VIEW_WIDTH,height:VIEW_HEIGHT,backgroundColor:'#24402a',scale:{mode:Phaser.Scale.FIT,autoCenter:Phaser.Scale.CENTER_BOTH},scene:{create(){graphics=this.add.graphics().setPosition(0,-BOARD_TOP);this.scale.getParentBounds();this.scale.refresh()},update}});
    if(typeof ResizeObserver!=='undefined'){stageResizeObserver=new ResizeObserver(()=>{game?.scale.getParentBounds();game?.scale.refresh()});stageResizeObserver.observe(stageWrap);}
    watchWindow();
    refresh();
@@ -243,7 +258,8 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
  const boardClick=(event:PointerEvent)=>{
   if(!game)return;
   const rect=game.canvas.getBoundingClientRect();
-  const x=(event.clientX-rect.left)/rect.width*9,y=(event.clientY-rect.top)/rect.height*6;
+  if(!rect.width||!rect.height||event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)return;
+  const x=(event.clientX-rect.left)/rect.width*VIEW_WIDTH/CELL,y=((event.clientY-rect.top)/rect.height*VIEW_HEIGHT+BOARD_TOP)/CELL;
   let best=0,distance=Infinity;
   sitesForMap(session.mapId).forEach((site,index)=>{const d=Math.hypot(site.x-x,site.y-y);if(d<distance){best=index;distance=d}});
   if(distance<.8)selectSite(best);
@@ -269,23 +285,101 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
  function clearWatch(){watchSerial++;watchCheck++;unwatch();unwatch=()=>{}}
  function watch(context:FileContext,target:string,version:string){
   clearWatch();const serial=watchSerial;
-  const check=async()=>{const id=++watchCheck;if(!valid()||!context.valid()||savedPath!==target||savedVersion!==version)return;let text='';try{const current=context.files.stat?await context.files.stat(target):await context.files.read(target);text=current.status==='conflict'?'This save has conflicting copies. Resolve them in Files.':current.version!==version?'The saved garden changed. Your current game is unchanged; save a copy or reopen it.':''}catch{text='The saved garden is unavailable. Your current game is unchanged.'}if(valid()&&context.valid()&&serial===watchSerial&&id===watchCheck){warning.textContent=text;warning.hidden=!text}};
+  const check=async()=>{const id=++watchCheck;if(!valid()||!gameFiles.current(context)||savedPath!==target||savedVersion!==version)return;let text='';try{const current=context.files.stat?await context.files.stat(target):await context.files.read(target);text=current.status==='conflict'?'This save has conflicting copies. Resolve them in Files.':current.version!==version?'The saved garden changed. Your current game is unchanged; save a copy or reopen it.':''}catch{text='The saved garden is unavailable. Your current game is unchanged.'}if(valid()&&gameFiles.current(context)&&serial===watchSerial&&id===watchCheck){warning.textContent=text;warning.hidden=!text}};
   unwatch=context.files.subscribe?.(check)||(()=>{});queueMicrotask(check);
  }
- async function chooseFolder(){try{const folderPath=await host.storage.pickFolder({signal});if(folderPath===null||!valid())return;const context=await host.storage.mirrorFileContext();if(!valid()||!context.valid())return;path.value=context.path((folderPath==='/'?'':folderPath)+'/'+context.name(path.value.split('/').pop()||'Garden Defense.game.json'))}catch(error){say('Could not choose folder: '+(error instanceof Error?error.message:'unknown error'))}}
- async function save(){
-  if(busy||!valid())return;busy=true;const wasDirty=dirty;setDirty(true);paused=true;refresh();const captured=revision,text=encodeSave(session),requested=path.value;let committed=false;
-  try{const context=await host.storage.mirrorFileContext(),target=context.path(requested);if(!target.toLowerCase().endsWith('.game.json'))throw Error('Use a .game.json file name.');let expected:string|null=null;try{const old=context.files.stat?await context.files.stat(target):await context.files.read(target);if(old.status==='conflict')throw Error('Resolve the conflict in Files first.');if(target===savedPath&&savedVersion){if(old.version!==savedVersion)throw Error('The saved garden changed. Save a copy or reopen it.')}else if(!await host.ui.confirm('Replace '+target+'?',{title:'Replace saved garden',confirmLabel:'Replace',cancelLabel:'Cancel',danger:true,signal})){say('Save cancelled.');return}expected=old.version}catch(error){if(!(error instanceof Error)||error.message!=='File not found.')throw error;if(target===savedPath&&savedVersion)throw Error('The saved garden was removed. Save a copy or reopen it.')}if(!valid()||!context.valid())return;const result=await context.files.write(target,new TextEncoder().encode(text),expected);if(!valid()||!context.valid())return;savedPath=target;savedVersion=result.version;if(path.value===requested)path.value=target;const newer=revision!==captured||encodeSave(session)!==text;setDirty(newer);committed=true;if(host.w){host.w.launchContext=Object.freeze({version:1,storage:'mirror',path:target,owner});host.w.title=target.split('/').pop()+' — Garden Defense'}watch(context,target,result.version);say(result.status==='conflict'?'Checkpoint saved with conflicting copies. Resolve them in Files.':newer?'Saved an earlier checkpoint; newer garden changes are unsaved.':'Garden checkpoint saved to My files; syncing with the server.')}catch(error){say('Could not save garden: '+(error instanceof Error?error.message:'unknown error'))}finally{if(!committed&&valid()&&revision===captured)setDirty(wasDirty);busy=false}
+ async function chooseFolder(){
+  if(busy||!valid())return;
+  const requested=path.value;
+  try{
+   const folderPath=await host.storage.pickFolder({signal});
+   if(folderPath===null||!valid()||busy||path.value!==requested)return;
+   const context=await gameFiles.fileContext();
+   if(!valid()||!gameFiles.current(context)||busy||path.value!==requested)return;
+   path.value=context.path((folderPath==='/'?'':folderPath)+'/'+context.name(requested.split('/').pop()||'Garden Defense.game.json'));
+  }catch(error){say('Could not choose folder: '+(error instanceof Error?error.message:'unknown error'))}
  }
- async function open(selected?:string){
-  if(busy||!valid())return;busy=true;paused=true;refresh();const before=revision,beforeSave=encodeSave(session);const unchanged=()=>revision===before&&encodeSave(session)===beforeSave;
-  try{if(dirty&&!await host.ui.confirm('Open a saved garden and discard current progress?',{title:'Unsaved garden',confirmLabel:'Discard progress',cancelLabel:'Keep garden',danger:true,signal})){say('Garden remains paused.');return}if(!valid())return;if(!unchanged())throw Error('The garden changed while confirming; try again.');const choice=selected||await host.storage.pickFile({extensions:['.json'],signal});if(!choice||!valid())return;const context=await host.storage.mirrorFileContext(),target=context.path(choice),file=await context.files.read(target);if(!valid()||!context.valid())return;if(file.status==='conflict')throw Error('Resolve the conflict in Files first.');if(file.data.byteLength>8*1024*1024)throw Error('Save file is too large.');const payload=decodeSave(new TextDecoder('utf-8',{fatal:true}).decode(file.data)).payload;const replacement=sessionFromSave({payload});if(!valid()||!context.valid())return;if(!unchanged())throw Error('The garden changed while opening; try again.');session=replacement;paused=true;selectedSite=0;map.value=String(session.mapId);savedPath=target;savedVersion=file.version;path.value=target;setDirty(false);warning.hidden=true;if(host.w){host.w.launchContext=Object.freeze({version:1,storage:'mirror',path:target,owner});host.w.title=target.split('/').pop()+' — Garden Defense'}watch(context,target,file.version);say('Garden loaded and paused. Press Resume to play.');refresh()}catch(error){say('Could not open garden: '+(error instanceof Error?error.message:'unknown error'))}finally{busy=false}
+
+ function setLaunchPath(binding:GameLaunch){
+  if(!host.w)return;
+  host.w.launchContext=binding;
+  host.w.title=binding.path.split('/').pop()+' — Garden Defense';
+ }
+
+ async function save(){
+  if(busy||!valid())return;
+  busy=true;
+  const wasDirty=dirty;
+  setDirty(true);paused=true;refresh();
+  const captured=revision,requested=path.value;
+  let committed=false;
+  try{
+   const text=encodeSave(session);
+   const context=await gameFiles.fileContext(),target=context.path(requested);
+   if(!target.toLowerCase().endsWith('.game.json'))throw Error('Use a .game.json file name.');
+   let expected:string|null=null;
+   try{
+    const old=context.files.stat?await context.files.stat(target):await context.files.read(target);
+    if(!valid()||!gameFiles.current(context))return;
+    if(old.status==='conflict')throw Error('Resolve the conflict in Files first.');
+    if(target===savedPath&&savedVersion){
+     if(old.version!==savedVersion)throw Error('The saved garden changed. Save a copy or reopen it.');
+    }else if(!await host.ui.confirm('Replace '+target+'?',{title:'Replace saved garden',confirmLabel:'Replace',cancelLabel:'Cancel',danger:true,signal})){
+     say('Save cancelled.');return;
+    }
+    expected=old.version;
+   }catch(error){
+    if(!(error instanceof Error)||error.message!=='File not found.')throw error;
+    if(target===savedPath&&savedVersion)throw Error('The saved garden was removed. Save a copy or reopen it.');
+   }
+   if(!valid()||!gameFiles.current(context))return;
+   const {result,binding}=await gameFiles.writeCheckpoint(context,target,text,expected);
+   if(!valid()||!gameFiles.current(context))return;
+   savedPath=target;savedVersion=result.version;
+   if(path.value===requested)path.value=target;
+   const newer=revision!==captured||encodeSave(session)!==text;
+   setDirty(newer||result.status==='conflict');committed=true;
+   setLaunchPath(binding);
+   watch(context,target,result.version);
+   say(result.status==='conflict'?'Checkpoint saved with conflicting copies. Resolve them in Files.':
+    newer?'Saved an earlier checkpoint. Newer garden changes are unsaved.':
+    gameFiles.temporary?gameFiles.guestSaved:'Garden checkpoint saved to My files; syncing with the server.');
+  }catch(error){say('Could not save garden: '+(error instanceof Error?error.message:'unknown error'))}
+  finally{if(!committed&&valid()&&revision===captured)setDirty(wasDirty);busy=false}
+ }
+
+ async function open(selected?:GameLaunch){
+  if(busy||!valid())return;
+  busy=true;paused=true;refresh();
+  const before=revision,beforeSave=encodeSave(session);
+  const unchanged=()=>revision===before&&encodeSave(session)===beforeSave;
+  try{
+   if(dirty&&!await host.ui.confirm('Open a saved garden and discard current progress?',{title:'Unsaved garden',confirmLabel:'Discard progress',cancelLabel:'Keep garden',danger:true,signal})){
+    say('Garden remains paused.');return;
+   }
+   if(!valid())return;
+   if(!unchanged())throw Error('The garden changed while confirming; try again.');
+   const choice=selected?.path||await host.storage.pickFile({extensions:['.json'],signal});
+   if(!choice||!valid())return;
+   const context=await gameFiles.fileContext(),target=context.path(choice);
+   const file=await gameFiles.readCheckpoint(context,target,selected);
+   const replacement=sessionFromSave(decodeSave(new TextDecoder('utf-8',{fatal:true}).decode(file.data)));
+   await file.verify();
+   if(!valid()||!gameFiles.current(context))return;
+   if(!unchanged())throw Error('The garden changed while opening; try again.');
+   session=replacement;paused=true;selectedSite=0;map.value=String(session.mapId);
+   savedPath=target;savedVersion=file.version;path.value=target;
+   setDirty(false);warning.hidden=true;
+   setLaunchPath(file.binding);watch(context,target,file.version);
+   say('Garden loaded and paused. Press Resume to play.');refresh();
+  }catch(error){say('Could not open garden: '+(error instanceof Error?error.message:'unknown error'))}
+  finally{busy=false}
  }
 
  refresh();draw();watchWindow();
- if(host.w?.launchContext?.storage==='mirror'&&host.w.launchContext.owner===owner){
-  const initialPath=host.w.launchContext.path;path.value=initialPath;
-  const openWhenConnected=(attempt=0)=>{if(disposed||signal.aborted)return;if(!element.isConnected&&attempt<60)setTimeout(()=>openWhenConnected(attempt+1),16);else if(valid())void open(initialPath)};
+ if(gameFiles.launch){
+  const launch=gameFiles.launch;path.value=launch.path;
+  const openWhenConnected=(attempt=0)=>{if(disposed||signal.aborted)return;if(!element.isConnected&&attempt<60)setTimeout(()=>openWhenConnected(attempt+1),16);else if(valid())void open(launch)};
   queueMicrotask(()=>openWhenConnected());
  }else say('Select a site, build towers, then start a wave.');
  return{
