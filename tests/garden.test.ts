@@ -115,3 +115,14 @@ describe("Browser frame timing in saved gardens", () => {
     expect(session.spawnMs).toBe(0);
   });
 });
+
+it("refunds half of construction and upgrades only once", () => {
+  const game = new GardenDefenseSession("refund", 0);
+  game.coins = 100;
+  game.buildTower(0, "rapid");
+  game.upgradeTower(0);
+  expect(game.refundFor(0)).toBe(37);
+  game.sellTower(0);
+  game.sellTower(0);
+  expect(game.coins).toBe(62);
+});

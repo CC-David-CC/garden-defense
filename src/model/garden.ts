@@ -143,7 +143,15 @@ export class GardenDefenseSession {
   }
 
   /** Selling removes the tower and any of its delayed projectiles. */
-  sellTower(site: number): void {
+  refundFor(site: number) {
+    const tower = this.towers.find(t => t.site === site);
+    if (!tower) return 0;
+    const upgrades = 25 * tower.level * (tower.level - 1) / 2;
+    return Math.floor((TOWERS[tower.role].cost + upgrades) / 2);
+  }
+
+  sellTower(site: number) {
+    this.coins += this.refundFor(site);
     this.towers = this.towers.filter((tower) => tower.site !== site);
     this.projectiles = this.projectiles.filter((projectile) => projectile.towerSite !== site);
   }

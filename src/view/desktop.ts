@@ -110,7 +110,7 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
  const sell=textButton('Sell tower',()=>{
   if(busy||!valid())return;
   if(!session.towers.some(tower=>tower.site===selectedSite)){say('There is no tower at the selected site.');return}
-  session.sellTower(selectedSite);mark();audio.tone(180,90,'sawtooth');say(`Tower at site ${selectedSite+1} sold.`);refresh();
+  const refund = session.refundFor(selectedSite); session.sellTower(selectedSite);mark();audio.tone(180,90,'sawtooth');say(`Tower at site ${selectedSite+1} sold for ${refund} coins.`);refresh();
  });
  const previous=textButton('◀ Previous site',()=>selectSite((selectedSite+7)%8));
  const next=textButton('Next site ▶',()=>selectSite((selectedSite+1)%8));
@@ -192,11 +192,19 @@ export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle
   waveButton.textContent=session.waveActive?'Wave active':session.wave>=WAVE_COUNT?'Campaign complete':'Start wave';
   waveButton.setAttribute('aria-label',waveButton.textContent);
   const selected=session.towers.find(tower=>tower.site===selectedSite);
-  const hint=selected
+  const sale = selected ? `Sell +${session.refundFor(selectedSite)} coins` : 'Sell tower';
+  if (sell.textContent !== sale) {
+    sell.textContent = sale;
+    sell.setAttribute('aria-label', sale);
+  }
+  sell.disabled = !selected;
+  upgrade.disabled = !selected || selected.level >= 3 || session.coins < 25 * selected.level;
+  waveButton.disabled = session.waveActive || session.won || session.lost;
+  const hint =selected
    ? selected.role+' · level '+selected.level+(selected.level<3?' · upgrade '+25*selected.level+' coins':' · fully upgraded')
    : 'Rapid '+TOWERS.rapid.cost+' · Splash '+TOWERS.splash.cost+' · Slow '+TOWERS.slow.cost+' coins';
   siteLabel.textContent='Site '+(selectedSite+1)+' · '+hint;
-  summary.textContent=`Map ${session.mapId+1} · Wave ${session.wave}/${WAVE_COUNT} · ${session.waveActive?'active':'paused for planning'} · ${session.coins} coins · ${session.health}/20 health · ${session.towers.length}/8 towers`;
+  summary.textContent=`Map ${session.mapId+1} · Wave ${session.wave}/${WAVE_COUNT} · ${session.lost ? 'Defeated' : session.won ? 'Victory' : session.waveActive ? (session.pending.length + session.enemies.length) + ' enemies left' : 'Planning'} · ${session.coins} coins · ${session.health}/20 health · ${session.towers.length}/8 towers`;
   if(session.lost)say('The garden was overrun. Choose another map to retry.');
   else if(session.won)say('All ten waves cleared. The garden is safe.');
  }
